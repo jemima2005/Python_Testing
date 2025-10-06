@@ -1,6 +1,6 @@
 import json
 from datetime import datetime
-from flask import Flask, render_template, request, redirect, flash, url_for
+from flask import Flask, render_template, request, redirect, flash, url_for, session
 
 # --- Chargement des données ---
 def loadClubs():
@@ -11,7 +11,6 @@ def loadCompetitions():
     with open('competitions.json') as comps:
         return json.load(comps)['competitions']
 
-
 # --- Configuration Flask ---
 app = Flask(__name__)
 app.secret_key = 'something_special'
@@ -19,18 +18,23 @@ app.secret_key = 'something_special'
 competitions = loadCompetitions()
 clubs = loadClubs()
 
-
-# --- Routes principales ---
+# --- Page d’accueil ---
 @app.route('/')
 def index():
+    # Si déjà connecté, rediriger directement
+    if 'club_email' in session:
+        club = next((c for c in clubs if c['email'] == session['club_email']), None)
+        if club:
+            return redirect(url_for('showSummary'))
     return render_template('index.html')
 
 
-@app.route('/showSummary', methods=['GET', 'POST'])
+# --- Connexion + Tableau de bord ---
+@app.route('/showSummary', methods=['POST', 'GET'])
 def showSummary():
     """
-    Page d'accueil après connexion.
-    Gère à la fois POST (connexion par email) et GET (retour depuis une autre page).
+    Page d’accueil après connexion.
+    Gère à la fois POST (connexion) et GET (retour depuis d’autres pages).
     """
     if request.method == 'POST':
         email = request.form['email'].strip().lower()
@@ -43,15 +47,23 @@ def showSummary():
         if not club:
             flash("Email invalide. Veuillez réessayer.")
             return redirect(url_for('index'))
-    else:
-        # Cas du bouton "Retour" (accès via GET)
-        club = clubs[0]  # Par défaut, on affiche le premier club
-        flash("Retour à la page d'accueil du club.")
 
-    return render_template('welcome.html', club=club, competitions=competitions, clubs=clubs)
+        # ✅ Enregistrer la session utilisateur
+        session['club_email'] = club['email']
+        flash(f"Bienvenue {club['name']} ! Vous êtes connecté à votre espace.")
+        return redirect(url_for('showSummary'))
+
+    # Si déjà connecté (GET)
+    if 'club_email' in session:
+        club = next((c for c in clubs if c['email'] == session['club_email']), None)
+        if club:
+            return render_template('welcome.html', club=club, competitions=competitions, clubs=clubs)
+
+    flash("Veuillez vous connecter pour accéder à votre tableau de bord.")
+    return redirect(url_for('index'))
 
 
-# 🔹 Accès à la page de réservation
+# --- Page de réservation ---
 @app.route('/book/<competition>/<club>')
 def book(competition, club):
     foundClub = next((c for c in clubs if c['name'] == club), None)
@@ -86,7 +98,7 @@ def book(competition, club):
     return render_template('booking.html', club=foundClub, competition=foundCompetition)
 
 
-# 🔹 Achat de places
+# --- Achat de places ---
 @app.route('/purchasePlaces', methods=['POST'])
 def purchasePlaces():
     comp_name = request.form.get('competition', '')
@@ -126,52 +138,42 @@ def purchasePlaces():
 
     if already_booked + places_required > 12:
         restant_autorise = max(0, 12 - already_booked)
-        msg = (
-            f"Erreur : un club ne peut pas réserver plus de 12 places au total pour « {competition['name']} ». "
-            f"Réservations déjà effectuées : {already_booked}. "
-            f"Vous pouvez encore réserver au plus {restant_autorise} place(s)."
+        flash(
+            f"Un club ne peut pas réserver plus de 12 places au total pour « {competition['name']} ». "
+            f"Déjà réservées : {already_booked}. Vous pouvez encore réserver {restant_autorise} place(s)."
         )
-        flash(msg)
         return render_template('welcome.html', club=club, competitions=competitions, clubs=clubs)
 
     if places_required > available_places:
-        flash(
-            f"Erreur : il ne reste que {available_places} place(s) disponible(s) "
-            f"pour « {competition['name']} »."
-        )
+        flash(f"Erreur : il ne reste que {available_places} place(s) disponible(s) pour « {competition['name']} ».") 
         return render_template('welcome.html', club=club, competitions=competitions, clubs=clubs)
 
     if places_required > club_points:
-        flash(
-            f"Erreur : points insuffisants. Solde du club : {club_points} point(s). "
-            f"Demande : {places_required} place(s)."
-        )
+        flash(f"Erreur : points insuffisants. Solde : {club_points} / Requis : {places_required}.")
         return render_template('welcome.html', club=club, competitions=competitions, clubs=clubs)
 
-    # --- Succès ---
+    # ✅ Mise à jour après succès
     competition['numberOfPlaces'] = available_places - places_required
     club['points'] = club_points - places_required
     bookings[club['name']] = already_booked + places_required
 
     flash(
-        f"Réservation réussie ! Vous avez réservé {places_required} place(s) pour « {competition['name']} ». "
-        f"Places restantes : {competition['numberOfPlaces']}. "
-        f"Points restants pour {club['name']} : {club['points']}."
+        f"Réservation réussie 🎉 Vous avez réservé {places_required} place(s) pour « {competition['name']} ». "
+        f"Places restantes : {competition['numberOfPlaces']} — Points restants : {club['points']}."
     )
     return render_template('welcome.html', club=club, competitions=competitions, clubs=clubs)
 
 
-# 🔹 Affichage public des points
+# --- Classement public ---
 @app.route('/points')
 def showPoints():
-    """
-    Page publique qui affiche le tableau des points disponibles pour chaque club.
-    Accessible sans connexion.
-    """
     return render_template('points.html', clubs=clubs)
 
 
-# 🔹 Déconnexion
+# --- Déconnexion ---
 @app.route('/logout')
 def logout():
+    if 'club_email' in session:
+        session.pop('club_email', None)
+        flash("Déconnexion réussie. À bientôt 👋")
     return redirect(url_for('index'))
